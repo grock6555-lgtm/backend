@@ -2,9 +2,9 @@ import uuid
 from datetime import datetime
 from sqlalchemy import (
     Column, String, DateTime, Boolean, Text, ForeignKey, Integer, JSON,
-    Enum, Index, UniqueConstraint, BigInteger, ARRAY
+    Enum, Index, UniqueConstraint, BigInteger
 )
-from sqlalchemy.dialects.postgresql import UUID, TSVECTOR
+from sqlalchemy.dialects.postgresql import UUID, TSVECTOR, ARRAY
 from sqlalchemy.sql import func
 from .database import Base
 
@@ -15,7 +15,6 @@ from .database import Base
 class User(Base):
     __tablename__ = "users"
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    phone_number = Column(String(20), unique=True, nullable=False)
     username = Column(String(32), unique=True, nullable=True)
     display_name = Column(String(100), nullable=False)
     avatar_url = Column(Text, nullable=True)
@@ -24,14 +23,12 @@ class User(Base):
     is_bot = Column(Boolean, default=False)
     is_verified = Column(Boolean, default=False)
     email = Column(String(255), unique=True, nullable=True)
-    password_hash = Column(String(255), nullable=False)
     totp_secret = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     deleted_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
-        Index("idx_users_phone", "phone_number"),
         Index("idx_users_username", "username", postgresql_where=username.isnot(None)),
         Index("idx_users_deleted_at", "deleted_at", postgresql_where=deleted_at.is_(None)),
     )
@@ -66,6 +63,7 @@ class Chat(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     deleted_at = Column(DateTime(timezone=True), nullable=True)
+    is_archived = Column(Boolean, default=False, nullable=False)
     last_message_id = Column(UUID(as_uuid=True))
     last_message_at = Column(DateTime(timezone=True))
     last_message_snippet = Column(Text)
@@ -89,7 +87,7 @@ class ChatParticipant(Base):
     )
 
 # ==============================
-# 3. Сообщения (партиционированная)
+# 3. Сообщения
 # ==============================
 
 class Message(Base):
@@ -102,9 +100,11 @@ class Message(Base):
     attachments = Column(JSON)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
-    deleted_at = Column(DateTime(timezone=True))
-    # search_vector = Column(TSVECTOR)
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
     ttl_seconds = Column(Integer)
+    is_edited = Column(Boolean, default=False, nullable=False)
+    # ✅ ARRAY из postgresql-диалекта — обязательно для .any()
+    hidden_for = Column(ARRAY(Text), default=[], nullable=False, server_default="{}")
     __table_args__ = (
         Index("idx_messages_chat_id", "chat_id", "created_at"),
         Index("idx_messages_sender_id", "sender_id", "created_at"),
@@ -131,7 +131,10 @@ class File(Base):
     preview_url = Column(Text)
     is_voice = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    __table_args__ = (Index("idx_files_message", "message_id"), Index("idx_files_cdn", "cdn_url"))
+    __table_args__ = (
+        Index("idx_files_message", "message_id"),
+        Index("idx_files_cdn", "cdn_url"),
+    )
 
 # ==============================
 # 5. Стикеры
@@ -187,7 +190,10 @@ class ChatInvite(Base):
     max_uses = Column(Integer, default=1)
     uses = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    __table_args__ = (Index("idx_invites_token", "token"), Index("idx_invites_chat", "chat_id"))
+    __table_args__ = (
+        Index("idx_invites_token", "token"),
+        Index("idx_invites_chat", "chat_id"),
+    )
 
 # ==============================
 # 8. Контакты
@@ -199,7 +205,10 @@ class UserContact(Base):
     contact_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     local_name = Column(String(100))
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    __table_args__ = (Index("idx_contacts_user", "user_id"), Index("idx_contacts_contact", "contact_user_id"))
+    __table_args__ = (
+        Index("idx_contacts_user", "user_id"),
+        Index("idx_contacts_contact", "contact_user_id"),
+    )
 
 # ==============================
 # 9. Блокировки
@@ -221,7 +230,6 @@ class UserPrivacySettings(Base):
     last_seen_privacy = Column(String(20), default="everyone")
     profile_photo_privacy = Column(String(20), default="everyone")
     bio_privacy = Column(String(20), default="everyone")
-    phone_privacy = Column(String(20), default="contacts")
     group_invite_privacy = Column(String(20), default="everyone")
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
@@ -247,6 +255,7 @@ class E2EEPrekey(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     prekey_id = Column(Integer, primary_key=True)
     prekey_data = Column(Text, nullable=False)
+    signature = Column(Text, nullable=True)
     used = Column(Boolean, default=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
@@ -259,7 +268,8 @@ class Bot(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
     token_hash = Column(Text, nullable=False)
     webhook_url = Column(Text)
-    webhook_events = Column(ARRAY(String))
+    # ✅ ARRAY из postgresql-диалекта
+    webhook_events = Column(ARRAY(Text))
     commands = Column(JSON)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -273,7 +283,10 @@ class BotMessageQueue(Base):
     retry_count = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     processed_at = Column(DateTime(timezone=True))
-    __table_args__ = (Index("idx_bot_queue_status", "status", "created_at", postgresql_where=status == "pending"),)
+    __table_args__ = (
+        Index("idx_bot_queue_status", "status", "created_at",
+              postgresql_where=status == "pending"),
+    )
 
 # ==============================
 # 13. Аналитика
@@ -286,4 +299,7 @@ class UserActivity(Base):
     activity_type = Column(String(50))
     extra_data = Column(JSON, nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
-    __table_args__ = (Index("idx_activity_user", "user_id"), Index("idx_activity_type", "activity_type"))
+    __table_args__ = (
+        Index("idx_activity_user", "user_id"),
+        Index("idx_activity_type", "activity_type"),
+    )

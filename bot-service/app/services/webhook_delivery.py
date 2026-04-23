@@ -1,7 +1,7 @@
 import httpx
 from sqlalchemy import select
-from ..models.db_models import Bot
-from ..database import AsyncSessionLocal
+from app.models.db_models import Bot
+from app.database import AsyncSessionLocal
 
 async def deliver_webhook(data: dict):
     bot_id = data.get("bot_id")

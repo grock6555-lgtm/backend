@@ -2,27 +2,30 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from jose import jwt
+from uuid import UUID
 import random
 import os
-import hashlib
-from datetime import datetime, timedelta
+import asyncio
+import smtplib
+from email.mime.text import MIMEText
+from email.mime.multipart import MIMEMultipart
+from datetime import timedelta
+from typing import Optional
+from pydantic import BaseModel, EmailStr
+
 from ..database import get_db
 from ..models import User
 from ..config import settings
 from ..utils.redis_client import redis_client
 from ..services.kafka_logger import log_event
 from ..auth import create_access_token, create_refresh_token
-from pydantic import BaseModel, EmailStr
-from typing import Optional
-import aiosmtplib
-from email.mime.text import MIMEText
-from email.mime.multipart import MIMEMultipart
 
 router = APIRouter(tags=["authentication"])
 
 # ========== Схемы ==========
 class SendCodeRequest(BaseModel):
     email: EmailStr
+    is_login: bool = False
 
 class CodeVerifyRequest(BaseModel):
     email: EmailStr
@@ -44,102 +47,180 @@ async def get_code(email: str) -> str | None:
 async def delete_code(email: str):
     await redis_client.delete(f"reg_code:{email}")
 
-# ========== Email ==========
-async def send_email(email: str, code: str):
-    smtp_host = os.getenv("SMTP_HOST")
-    smtp_port = int(os.getenv("SMTP_PORT", 587))
-    smtp_user = os.getenv("SMTP_USER")
+# ========== Email (стандартный smtplib через asyncio) ==========
+def _send_email_sync(to_email: str, code: str):
+    """Синхронная отправка — запускается в отдельном потоке."""
+    smtp_host     = os.getenv("SMTP_HOST")
+    smtp_port     = int(os.getenv("SMTP_PORT", 587))
+    smtp_user     = os.getenv("SMTP_USER")
     smtp_password = os.getenv("SMTP_PASSWORD")
-    email_from = os.getenv("EMAIL_FROM")
+    email_from    = os.getenv("EMAIL_FROM")
+
     if not all([smtp_host, smtp_user, smtp_password, email_from]):
-        print(f"[EMAIL] Missing SMTP config, printing code: {code} for {email}")
+        print(f"[EMAIL] SMTP не настроен. Код для {to_email}: {code}")
         return
 
+    msg = MIMEMultipart()
+    msg["From"]    = email_from
+    msg["To"]      = to_email
+    msg["Subject"] = "Nexus Chat — код подтверждения"
+    msg.attach(MIMEText(f"Ваш код: {code}\nДействует 5 минут.", "plain"))
+
+    with smtplib.SMTP(smtp_host, smtp_port) as server:
+        server.ehlo()
+        server.starttls()
+        server.login(smtp_user, smtp_password)
+        server.sendmail(email_from, to_email, msg.as_string())
+
+    print(f"[EMAIL] Отправлено на {to_email}")
+
+async def send_email(email: str, code: str):
+    """Запускаем синхронный SMTP в thread pool, чтобы не блокировать event loop."""
     try:
-        message = MIMEMultipart()
-        message["From"] = email_from
-        message["To"] = email
-        message["Subject"] = "Nexus Chat verification code"
-        body = f"Your code: {code}\nIt expires in 5 minutes."
-        message.attach(MIMEText(body, "plain"))
-        await aiosmtplib.send(message, hostname=smtp_host, port=smtp_port,
-                              username=smtp_user, password=smtp_password, use_tls=True)
-        print(f"Email sent to {email}")
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(None, _send_email_sync, email, code)
     except Exception as e:
-        print(f"Email error: {e}")
-        print(f"[CODE] For {email}: {code}")
+        print(f"[EMAIL] Ошибка: {e}")
+        print(f"[CODE] Для {email}: {code}")
 
 # ========== Эндпоинты ==========
+
 @router.post("/send-code")
-async def send_verification_code(req: SendCodeRequest):
+async def send_verification_code(
+    req: SendCodeRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    email = req.email.lower().strip()
+
+    result = await db.execute(select(User).where(User.email == email))
+    existing_user = result.scalar_one_or_none()
+
+    if req.is_login:
+        # Вход: пользователь ДОЛЖЕН существовать
+        if not existing_user:
+            raise HTTPException(status_code=404, detail="Пользователь с таким email не найден")
+        if existing_user.deleted_at is not None:
+            raise HTTPException(status_code=403, detail="Аккаунт заблокирован")
+    else:
+        # Регистрация: если уже есть username — аккаунт завершён
+        if existing_user and existing_user.username is not None:
+            raise HTTPException(status_code=409, detail="Email уже зарегистрирован")
+
     code = str(random.randint(100000, 999999))
-    await store_code(req.email, code)
-    await send_email(req.email, code)
-    await log_event({"event": "code_sent", "email": req.email})
-    return {"status": "code_sent", "ttl": 300, "debug_code": code}   # debug_code для тестов
+    await store_code(email, code)
+    await send_email(email, code)
+    await log_event({"event": "code_sent", "email": email, "is_login": req.is_login})
+
+    return {"status": "code_sent", "ttl": 300}
+
 
 @router.post("/verify-code")
-async def verify_code(req: CodeVerifyRequest, db: AsyncSession = Depends(get_db)):
-    stored = await get_code(req.email)
-    if not stored or stored != req.code:
-        raise HTTPException(status_code=400, detail="Invalid or expired code")
-    await delete_code(req.email)
+async def verify_code(
+    req: CodeVerifyRequest,
+    db: AsyncSession = Depends(get_db),
+):
+    email  = req.email.lower().strip()
+    stored = await get_code(email)
 
-    result = await db.execute(select(User).where(User.email == req.email))
+    if not stored or stored != req.code.strip():
+        raise HTTPException(status_code=400, detail="Неверный или истекший код")
+
+    await delete_code(email)
+
+    result = await db.execute(select(User).where(User.email == email))
     user = result.scalar_one_or_none()
+
     if not user:
-        # Создаём пользователя с временным display_name и пустым паролем
-        fake_phone = f"email_{hashlib.md5(req.email.encode()).hexdigest()[:15]}"
         user = User(
-            email=req.email,
-            phone_number=fake_phone,
+            email=email,
             is_verified=True,
-            display_name=req.email.split('@')[0],
-            password_hash='',
-            avatar_url=None
+            display_name=email.split("@")[0],
+            avatar_url=None,
         )
         db.add(user)
         await db.commit()
         await db.refresh(user)
     else:
         if user.deleted_at is not None:
-            raise HTTPException(status_code=403, detail="Account banned")
+            raise HTTPException(status_code=403, detail="Аккаунт заблокирован")
         user.is_verified = True
         await db.commit()
 
-    temp_token = create_access_token(
-        {"sub": str(user.id), "temp": True},
-        expires_delta=timedelta(minutes=5)
-    )
-    is_new = (user.username is None)
-    return {"temp_token": temp_token, "user_id": str(user.id), "is_new": is_new}
+    is_new = user.username is None
+
+    if is_new:
+        # Профиль не завершён — даём временный токен только для /set-profile
+        token = create_access_token(
+            {"sub": str(user.id), "temp": True},
+            expires_delta=timedelta(minutes=10),
+        )
+        return {
+            "temp_token": token,
+            "user_id": str(user.id),
+            "is_new": True,
+        }
+    else:
+        # Существующий пользователь — полноценные токены
+        access_token  = create_access_token({"sub": str(user.id)})
+        refresh_token = create_refresh_token({"sub": str(user.id)})
+        await log_event({"event": "user_login", "user_id": str(user.id)})
+        return {
+            "temp_token":    access_token,   # обратная совместимость с Flutter
+            "access_token":  access_token,
+            "refresh_token": refresh_token,
+            "user_id":       str(user.id),
+            "is_new":        False,
+        }
+
 
 @router.post("/set-profile")
-async def set_profile(req: SetProfileRequest, db: AsyncSession = Depends(get_db)):
+async def set_profile(
+    req: SetProfileRequest,
+    db: AsyncSession = Depends(get_db),
+):
     try:
-        payload = jwt.decode(req.temp_token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
-        user_id = payload.get("sub")
-        if not user_id or not payload.get("temp"):
-            raise HTTPException(status_code=401, detail="Invalid token")
-    except jwt.JWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+        payload = jwt.decode(
+            req.temp_token,
+            settings.JWT_SECRET,
+            algorithms=[settings.JWT_ALGORITHM],
+        )
+        user_id_str = payload.get("sub")
+        if not user_id_str or not payload.get("temp"):
+            raise HTTPException(status_code=401, detail="Недействительный токен")
+        user_id = UUID(user_id_str)
+    except (jwt.JWTError, ValueError):
+        raise HTTPException(status_code=401, detail="Недействительный токен")
 
-    result = await db.execute(select(User).where(User.id == user_id))
+    result = await db.execute(select(User).where(User.id == user_id, User.deleted_at.is_(None)))
     user = result.scalar_one_or_none()
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
 
-    if req.username:
-        existing = await db.execute(select(User).where(User.username == req.username, User.id != user.id))
-        if existing.scalar_one_or_none():
-            raise HTTPException(status_code=400, detail="Username already taken")
-        user.username = req.username
-    user.display_name = req.display_name
+    username = req.username.strip().lower()
+    existing = await db.execute(
+        select(User).where(User.username == username, User.id != user.id)
+    )
+    if existing.scalar_one_or_none():
+        raise HTTPException(status_code=409, detail="Username уже занят")
+
+    user.username     = username
+    user.display_name = req.display_name.strip()
     if req.avatar_url:
         user.avatar_url = req.avatar_url
+
     await db.commit()
 
-    access_token = create_access_token({"sub": str(user.id)})
+    access_token  = create_access_token({"sub": str(user.id)})
     refresh_token = create_refresh_token({"sub": str(user.id)})
-    await log_event({"event": "user_registered", "user_id": str(user.id), "email": user.email})
-    return {"access_token": access_token, "refresh_token": refresh_token, "user_id": str(user.id)}
+
+    await log_event({
+        "event":   "user_registered",
+        "user_id": str(user.id),
+        "email":   user.email,
+    })
+
+    return {
+        "access_token":  access_token,
+        "refresh_token": refresh_token,
+        "user_id":       str(user.id),
+    }

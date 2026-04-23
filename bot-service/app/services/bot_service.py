@@ -3,8 +3,8 @@ from sqlalchemy import select
 from uuid import UUID
 import bcrypt
 import secrets
-from ..models.db_models import Bot
-from ..models.schemas import BotCreate
+from app.models.db_models import Bot
+from app.models.schemas import BotCreate
 from fastapi import HTTPException
 
 class BotService:

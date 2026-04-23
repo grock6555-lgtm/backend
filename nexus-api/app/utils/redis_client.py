@@ -5,5 +5,15 @@ redis_client = redis.Redis(
     host=settings.REDIS_HOST,
     port=settings.REDIS_PORT,
     password=settings.REDIS_PASSWORD,
-    decode_responses=True
+    decode_responses=True,
+    socket_connect_timeout=5,
+    socket_timeout=5,
+    retry_on_timeout=True,
 )
+
+
+async def ping_redis() -> bool:
+    try:
+        return await redis_client.ping()
+    except Exception:
+        return False

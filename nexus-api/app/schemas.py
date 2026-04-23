@@ -1,34 +1,29 @@
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field
 from typing import Optional, List, Dict, Any
 from uuid import UUID
 from datetime import datetime
 
 # ========== User ==========
-class UserCreate(BaseModel):
-    phone_number: str
-    username: Optional[str] = Field(None, min_length=3, max_length=20, pattern=r'^[a-zA-Z0-9_]+$')
-    display_name: str
-    password: str
-
-class UserLogin(BaseModel):
-    phone_number: str
-    password: str
-    totp_code: Optional[str] = None
-
 class UserResponse(BaseModel):
     id: UUID
-    phone_number: str
-    username: Optional[str]
+    email: Optional[str] = None
+    username: Optional[str] = None
     display_name: str
-    avatar_url: Optional[str]
-    bio: Optional[str]
-    status: str
-    created_at: datetime
+    avatar_url: Optional[str] = None
+    bio: Optional[str] = None
+    status: str = "Hey, I'm using Nexus"
+    created_at: Optional[datetime] = None
+    is_online: Optional[bool] = False
 
-class Token(BaseModel):
-    access_token: str
-    refresh_token: str
-    token_type: str = "bearer"
+    class Config:
+        from_attributes = True
+
+class UserUpdate(BaseModel):
+    display_name: Optional[str] = Field(None, max_length=100)
+    username: Optional[str] = Field(None, min_length=3, max_length=32, pattern=r'^[a-zA-Z0-9_]+$')
+    bio: Optional[str] = Field(None, max_length=500)
+    avatar_url: Optional[str] = None
+    status: Optional[str] = Field(None, max_length=50)
 
 class TOTPEnableRequest(BaseModel):
     user_id: UUID
@@ -41,15 +36,15 @@ class TOTPGenerateResponse(BaseModel):
 
 # ========== Chat ==========
 class ChatCreate(BaseModel):
-    type: str  # personal, group, channel, secret
+    type: str
     title: Optional[str] = None
     participant_ids: List[UUID]
 
 class ChatResponse(BaseModel):
     id: UUID
     type: str
-    title: Optional[str]
-    avatar_url: Optional[str]
+    title: Optional[str] = None
+    avatar_url: Optional[str] = None
     created_by: UUID
     created_at: datetime
     participants: List[UserResponse]
@@ -63,13 +58,37 @@ class MessageSend(BaseModel):
     ttl_seconds: Optional[int] = None
     is_voice: bool = False
 
-class MessageResponse(BaseModel):
+class SenderInfo(BaseModel):
     id: UUID
-    chat_id: UUID
-    sender_id: UUID
-    text: Optional[str]
-    attachments: Optional[List[Dict]]
-    created_at: datetime
+    username: Optional[str] = None
+    display_name: str
+    avatar_url: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+class ReplyInfo(BaseModel):
+    id: str
+    text: Optional[str] = None
+    sender_display_name: Optional[str] = None
+
+class MessageResponse(BaseModel):
+    id: str
+    chat_id: str
+    sender_id: str
+    sender: Optional[SenderInfo] = None
+    is_mine: bool = False
+    text: Optional[str] = None
+    attachments: Optional[List[Dict]] = []
+    reply_to_message_id: Optional[str] = None
+    reply_to: Optional[ReplyInfo] = None
+    created_at: str
+    updated_at: Optional[str] = None
+    is_edited: bool = False
+    ttl_seconds: Optional[int] = None
+
+    class Config:
+        from_attributes = True
 
 # ========== File ==========
 class FileUploadResponse(BaseModel):
@@ -81,23 +100,26 @@ class FileUploadResponse(BaseModel):
 class PrekeyPublish(BaseModel):
     prekey_id: int
     prekey_data: str
-    signature: str
+    signature: Optional[str] = None
 
 class PrekeyResponse(BaseModel):
     user_id: UUID
     prekey_id: int
     prekey_data: str
-    signature: str
+    signature: Optional[str] = None
+
+    class Config:
+        from_attributes = True
 
 # ========== Contact ==========
 class ContactSyncRequest(BaseModel):
-    phone_numbers: List[str]
+    user_ids: List[UUID]
 
 class ContactSyncResponse(BaseModel):
     id: UUID
-    phone_number: str
-    display_name: Optional[str]
-    username: Optional[str]
+    email: Optional[str] = None
+    display_name: Optional[str] = None
+    username: Optional[str] = None
 
 # ========== Invite ==========
 class InviteCreateResponse(BaseModel):
@@ -113,14 +135,15 @@ class ReactionCreate(BaseModel):
 class StickerPackResponse(BaseModel):
     id: UUID
     title: str
-    author_id: Optional[UUID]
+    author_id: Optional[UUID] = None
     is_official: bool
 
 class StickerResponse(BaseModel):
     id: UUID
     pack_id: UUID
-    emoji: Optional[str]
+    emoji: Optional[str] = None
     image_url: str
+
 # ========== Call ==========
 class CallStartRequest(BaseModel):
     to_user_id: UUID
@@ -132,12 +155,6 @@ class CallResponse(BaseModel):
     to_user: UUID
     status: str
     started_at: datetime
-
-# ========== Invite ==========
-class InviteCreateResponse(BaseModel):
-    token: str
-    link: str
-    expires_at: datetime
 
 class JoinLinkRequest(BaseModel):
     token: str

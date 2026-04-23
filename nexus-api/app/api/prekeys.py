@@ -21,7 +21,8 @@ async def publish_prekey(prekey_data: PrekeyPublish, current_user=Depends(get_cu
         user_id=current_user.id,
         prekey_id=prekey_data.prekey_id,
         prekey_data=prekey_data.prekey_data,
-        used=False
+        signature=prekey_data.signature,
+        used=False,
     )
     db.add(new_prekey)
     await db.commit()
@@ -30,12 +31,23 @@ async def publish_prekey(prekey_data: PrekeyPublish, current_user=Depends(get_cu
 @router.get("/{user_id}", response_model=list[PrekeyResponse])
 async def get_prekeys(user_id: UUID, limit: int = 10, db: AsyncSession = Depends(get_db)):
     result = await db.execute(
-        select(E2EEPrekey).where(E2EEPrekey.user_id == user_id, E2EEPrekey.used == False)
+        select(E2EEPrekey).where(
+            E2EEPrekey.user_id == user_id,
+            E2EEPrekey.used.is_(False),
+        )
         .order_by(E2EEPrekey.created_at).limit(limit)
     )
     prekeys = result.scalars().all()
-    # Отмечаем их как used (клиент должен забрать и удалить с сервера)
-    for p in prekeys:
-        p.used = True
-    await db.commit()
+    if prekeys:
+        prekey_ids = [p.prekey_id for p in prekeys]
+        from sqlalchemy import update as sql_update
+        await db.execute(
+            sql_update(E2EEPrekey)
+            .where(
+                E2EEPrekey.user_id == user_id,
+                E2EEPrekey.prekey_id.in_(prekey_ids),
+            )
+            .values(used=True)
+        )
+        await db.commit()
     return prekeys

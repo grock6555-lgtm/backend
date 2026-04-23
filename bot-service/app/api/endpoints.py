@@ -1,9 +1,9 @@
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from ..database import get_db
-from ..services.bot_service import BotService
-from ..models.schemas import BotCreate, BotResponse, BotWebhookUpdate
-from ..redis_client import redis_client
+from app.database import get_db
+from app.services.bot_service import BotService
+from app.models.schemas import BotCreate, BotResponse, BotWebhookUpdate
+from app.redis_client import redis_client
 import json
 
 router = APIRouter(prefix="/bots", tags=["bots"])

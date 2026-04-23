@@ -1,8 +1,8 @@
 import asyncio
 import json
 import logging
-from .redis_client import redis_client
-from .services.webhook_delivery import deliver_webhook
+from app.redis_client import redis_client
+from app.services.webhook_delivery import deliver_webhook
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)

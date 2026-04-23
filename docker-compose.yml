@@ -8,8 +8,13 @@ volumes:
   minio_data:
   kafka_data:
   es_data:
+  uploads_data:
 
 services:
+
+  # ─────────────────────────────────────────────────────
+  # 🗄️ PostgreSQL
+  # ─────────────────────────────────────────────────────
   postgres:
     image: postgres:15-alpine
     container_name: nexus-postgres
@@ -26,11 +31,14 @@ services:
     networks:
       - nexus-network
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+  # ─────────────────────────────────────────────────────
+  # 🔴 Redis
+  # ─────────────────────────────────────────────────────
   redis:
     image: redis:7-alpine
     container_name: nexus-redis
@@ -43,11 +51,14 @@ services:
     networks:
       - nexus-network
     healthcheck:
-      test: ["CMD", "redis-cli", "--raw", "incr", "ping"]
+      test: ["CMD", "redis-cli", "-a", "${REDIS_PASSWORD}", "ping"]
       interval: 10s
       timeout: 5s
       retries: 5
 
+  # ─────────────────────────────────────────────────────
+  # 📦 MinIO
+  # ─────────────────────────────────────────────────────
   minio:
     image: minio/minio:latest
     container_name: nexus-minio
@@ -69,12 +80,16 @@ services:
       timeout: 20s
       retries: 3
 
+  # ─────────────────────────────────────────────────────
+  # 🦁 Zookeeper
+  # ─────────────────────────────────────────────────────
   zookeeper:
-    image: confluentinc/cp-zookeeper:latest
+    image: confluentinc/cp-zookeeper:7.4.0
     container_name: nexus-zookeeper
+    restart: unless-stopped
     environment:
       ZOOKEEPER_CLIENT_PORT: 2181
-    # Порт не публикуем, так как нужен только внутри сети
+      ZOOKEEPER_TICK_TIME: 2000
     networks:
       - nexus-network
     healthcheck:
@@ -83,9 +98,13 @@ services:
       timeout: 5s
       retries: 5
 
+  # ─────────────────────────────────────────────────────
+  # 📨 Kafka
+  # ─────────────────────────────────────────────────────
   kafka:
-    image: confluentinc/cp-kafka:6.2.0
+    image: confluentinc/cp-kafka:7.4.0
     container_name: nexus-kafka
+    restart: on-failure
     depends_on:
       zookeeper:
         condition: service_healthy
@@ -95,20 +114,24 @@ services:
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
       KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
-    # Порт не публикуем, так как нужен только внутри сети
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+      KAFKA_HEAP_OPTS: "-Xmx256m -Xms128m"
     networks:
       - nexus-network
     healthcheck:
-      test: ["CMD", "kafka-topics", "--bootstrap-server", "localhost:9092", "--list"]
-      interval: 30s
+      test: ["CMD-SHELL", "kafka-broker-api-versions --bootstrap-server localhost:9092 > /dev/null 2>&1"]
+      interval: 15s
       timeout: 10s
-      retries: 5
-      start_period: 30s
-    restart: on-failure
+      retries: 10
+      start_period: 60s
 
+  # ─────────────────────────────────────────────────────
+  # 🔍 Elasticsearch
+  # ─────────────────────────────────────────────────────
   elasticsearch:
     image: elasticsearch:8.10.2
     container_name: nexus-elasticsearch
+    restart: unless-stopped
     environment:
       - discovery.type=single-node
       - xpack.security.enabled=false
@@ -120,65 +143,15 @@ services:
     networks:
       - nexus-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9200"]
+      test: ["CMD", "curl", "-f", "http://localhost:9200/_cluster/health"]
       interval: 30s
       timeout: 10s
       retries: 5
-      start_period: 20s
+      start_period: 30s
 
-  bot-service:
-    build: ./bot-service
-    container_name: nexus-bot-service
-    restart: unless-stopped
-    environment:
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_USER: ${POSTGRES_USER}
-      DB_PASSWORD: ${POSTGRES_PASSWORD}
-      DB_NAME: ${POSTGRES_DB}
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
-      PYTHONUNBUFFERED: 1
-    ports:
-      - "8000:8000"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    networks:
-      - nexus-network
-
-  push-notifier:
-    build: ./push-notifier
-    container_name: nexus-push-notifier
-    restart: unless-stopped
-    environment:
-      REDIS_HOST: redis
-      REDIS_PORT: 6379
-      REDIS_PASSWORD: ${REDIS_PASSWORD}
-      PYTHONUNBUFFERED: 1
-    depends_on:
-      redis:
-        condition: service_healthy
-    networks:
-      - nexus-network
-
-  nginx:
-    image: nginx:alpine
-    container_name: nexus-nginx
-    restart: unless-stopped
-    volumes:
-      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf
-    ports:
-      - "80:80"
-    depends_on:
-      - bot-service
-      - nexus-api
-    networks:
-      - nexus-network
-
+  # ─────────────────────────────────────────────────────
+  # 🔐 TOTP Service
+  # ─────────────────────────────────────────────────────
   totp-service:
     build: ./totp-service
     container_name: nexus-totp
@@ -195,7 +168,16 @@ services:
         condition: service_healthy
     networks:
       - nexus-network
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8001/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
+  # ─────────────────────────────────────────────────────
+  # 🚫 Blacklist Service
+  # ─────────────────────────────────────────────────────
   blacklist-service:
     build: ./blacklist-service
     container_name: nexus-blacklist
@@ -212,7 +194,16 @@ services:
         condition: service_healthy
     networks:
       - nexus-network
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8002/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
 
+  # ─────────────────────────────────────────────────────
+  # 🦠 Antivirus Worker
+  # ─────────────────────────────────────────────────────
   antivirus-worker:
     build: ./antivirus-worker
     container_name: nexus-antivirus
@@ -234,6 +225,9 @@ services:
     networks:
       - nexus-network
 
+  # ─────────────────────────────────────────────────────
+  # 📊 Log Aggregator
+  # ─────────────────────────────────────────────────────
   log-aggregator:
     build: ./log-aggregator
     container_name: nexus-log-aggregator
@@ -251,6 +245,54 @@ services:
     networks:
       - nexus-network
 
+  # ─────────────────────────────────────────────────────
+  # 🤖 Bot Service
+  # ─────────────────────────────────────────────────────
+  bot-service:
+    build: ./bot-service
+    container_name: nexus-bot-service
+    restart: unless-stopped
+    environment:
+      DB_HOST: postgres
+      DB_PORT: 5432
+      DB_USER: ${POSTGRES_USER}
+      DB_PASSWORD: ${POSTGRES_PASSWORD}
+      DB_NAME: ${POSTGRES_DB}
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      PYTHONUNBUFFERED: 1
+    ports:
+      - "8003:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - nexus-network
+
+  # ─────────────────────────────────────────────────────
+  # 🔔 Push Notifier
+  # ─────────────────────────────────────────────────────
+  push-notifier:
+    build: ./push-notifier
+    container_name: nexus-push-notifier
+    restart: unless-stopped
+    environment:
+      REDIS_HOST: redis
+      REDIS_PORT: 6379
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+      PYTHONUNBUFFERED: 1
+    depends_on:
+      redis:
+        condition: service_healthy
+    networks:
+      - nexus-network
+
+  # ─────────────────────────────────────────────────────
+  # 🧹 Message Cleaner (worker)
+  # ─────────────────────────────────────────────────────
   message-cleaner:
     build: ./nexus-api
     container_name: nexus-cleaner
@@ -263,13 +305,20 @@ services:
       DB_PASSWORD: ${POSTGRES_PASSWORD}
       DB_NAME: ${POSTGRES_DB}
       REDIS_HOST: redis
+      REDIS_PORT: 6379
       REDIS_PASSWORD: ${REDIS_PASSWORD}
+      PYTHONUNBUFFERED: 1
     depends_on:
-      - postgres
-      - redis
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - nexus-network
 
+  # ─────────────────────────────────────────────────────
+  # 🚀 Nexus API (главный бэкенд)
+  # ─────────────────────────────────────────────────────
   nexus-api:
     build: ./nexus-api
     container_name: nexus-api
@@ -289,17 +338,21 @@ services:
       JWT_REFRESH_EXPIRE_DAYS: 7
       TOTP_SERVICE_URL: http://totp-service:8001
       BLACKLIST_SERVICE_URL: http://blacklist-service:8002
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ROOT_USER}
+      MINIO_SECRET_KEY: ${MINIO_ROOT_PASSWORD}
       KAFKA_HOST: kafka:9092
       ELASTICSEARCH_HOST: http://elasticsearch:9200
-      PYTHONUNBUFFERED: 1
-      # SMTP настройки для отправки писем (добавлено)
+      LOG_SALT: ${LOG_SALT}
       SMTP_HOST: ${SMTP_HOST}
       SMTP_PORT: ${SMTP_PORT}
       SMTP_USER: ${SMTP_USER}
       SMTP_PASSWORD: ${SMTP_PASSWORD}
       EMAIL_FROM: ${EMAIL_FROM}
+      PYTHONUNBUFFERED: 1
     volumes:
       - ./libnexus_crypto.so:/app/libnexus_crypto.so
+      - uploads_data:/uploads
     ports:
       - "8080:8080"
     depends_on:
@@ -312,13 +365,33 @@ services:
       elasticsearch:
         condition: service_healthy
       totp-service:
-        condition: service_started
+        condition: service_healthy
       blacklist-service:
-        condition: service_started
+        condition: service_healthy
     networks:
       - nexus-network
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/health')"]
       interval: 30s
       timeout: 10s
       retries: 3
+      start_period: 15s
+
+  # ─────────────────────────────────────────────────────
+  # 🌐 Nginx (Gateway)
+  # ─────────────────────────────────────────────────────
+  nginx:
+    image: nginx:alpine
+    container_name: nexus-nginx
+    restart: unless-stopped
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf
+    ports:
+      - "80:80"
+    depends_on:
+      nexus-api:
+        condition: service_healthy
+      bot-service:
+        condition: service_started
+    networks:
+      - nexus-network

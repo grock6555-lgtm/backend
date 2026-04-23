@@ -1,16 +1,14 @@
 import asyncio
-from datetime import datetime, timedelta
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from app.database import AsyncSessionLocal
 from app.models import Message
 
 async def delete_expired_messages():
     while True:
         async with AsyncSessionLocal() as db:
-            now = datetime.utcnow()
             stmt = delete(Message).where(
                 Message.ttl_seconds.is_not(None),
-                Message.created_at + timedelta(seconds=Message.ttl_seconds) < now
+                text("created_at + (ttl_seconds || ' seconds')::interval < now()")
             )
             result = await db.execute(stmt)
             await db.commit()
