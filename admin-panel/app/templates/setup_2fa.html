@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}2FA · Nexus Admin{% endblock %}
+{% block content %}
+<div class="auth-shell">
+  <div class="auth-card setup-card">
+    <div class="auth-brand">
+      <div class="auth-logo">2F</div>
+      <div>
+        <h1>Настройка 2FA</h1>
+        <p class="subtitle">Первый вход для <strong>{{ username }}</strong></p>
+      </div>
+    </div>
+
+    <div class="auth-steps" aria-label="Шаг входа">
+      <span>Пароль</span>
+      <span class="active">2FA</span>
+      <span>Панель</span>
+    </div>
+
+    {% if error %}<div class="error">{{ error }}</div>{% endif %}
+
+    <div class="setup-layout">
+      <section class="setup-qr-panel" aria-label="QR-код для Authenticator">
+        <div class="setup-qr">{{ qr_svg | safe }}</div>
+        <p class="muted">Сканируйте QR с этой страницы, не из терминала.</p>
+      </section>
+
+      <section class="setup-manual">
+        <h2>Если QR не считывается</h2>
+        <p class="muted">Добавьте ключ вручную в Authenticator.</p>
+
+        <div class="secret-row">
+          <div class="secret-box" data-copy-source="totp-secret"
+               title="Вводите без пробелов, если приложение их не принимает">{{ secret }}</div>
+          <button type="button" class="btn" data-copy-target="totp-secret">Копировать</button>
+        </div>
+
+        <div class="setup-params">
+          <span><strong>Тип</strong>TOTP</span>
+          <span><strong>Цифр</strong>6</span>
+          <span><strong>Период</strong>30 сек</span>
+          <span><strong>Алгоритм</strong>SHA1</span>
+        </div>
+
+        <details class="mt-3">
+          <summary class="muted">Показать otpauth URI</summary>
+          <div class="secret-row mt-3">
+            <div class="secret-box" data-copy-source="otpauth-uri">{{ otpauth_uri }}</div>
+            <button type="button" class="btn" data-copy-target="otpauth-uri">Копировать</button>
+          </div>
+        </details>
+      </section>
+    </div>
+
+    <form method="post" action="/setup-2fa" autocomplete="off" class="setup-form mt-4">
+      <label>
+        <span>Введите 6-значный код из Authenticator</span>
+        <input type="text" name="code" required pattern="[0-9]{6,8}" maxlength="8"
+               inputmode="numeric" autocomplete="one-time-code" autofocus
+               class="totp-input">
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">Подтвердить и войти</button>
+    </form>
+
+    <div class="auth-note">
+      <span>Секрет показывается только во время первичной настройки.</span>
+      <span>Если код не подходит, включите автоматическое время на телефоне.</span>
+    </div>
+  </div>
+</div>
+{% endblock %}

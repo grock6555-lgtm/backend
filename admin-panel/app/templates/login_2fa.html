@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Код · Nexus Admin{% endblock %}
+{% block content %}
+<div class="auth-shell">
+  <div class="auth-card auth-card-wide">
+    <div class="auth-brand">
+      <div class="auth-logo">2F</div>
+      <div>
+        <h1>Код подтверждения</h1>
+        <p class="subtitle">Введите код из Authenticator</p>
+      </div>
+    </div>
+
+    <div class="auth-steps" aria-label="Шаг входа">
+      <span>Пароль</span>
+      <span class="active">2FA</span>
+      <span>Панель</span>
+    </div>
+
+    {% if error %}<div class="error">{{ error }}</div>{% endif %}
+    <form method="post" action="/login/2fa" autocomplete="off" class="auth-form">
+      <label>
+        <span>Код</span>
+        <input type="text" name="code" required pattern="[0-9]{6,8}" maxlength="8"
+               inputmode="numeric" autocomplete="one-time-code" autofocus
+               style="font-family:var(--font-mono); letter-spacing: 4px; text-align:center; font-size:18px">
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">Подтвердить</button>
+    </form>
+    <div class="auth-note">
+      <span>Код обновляется каждые 30 секунд.</span>
+      <span>Если не подходит, проверьте время на телефоне.</span>
+    </div>
+  </div>
+</div>
+{% endblock %}

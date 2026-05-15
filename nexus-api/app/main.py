@@ -5,13 +5,33 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import text
+
+# Sentry поднимаем ДО создания FastAPI, чтобы он перехватил
+# и события lifespan'а тоже. Если SENTRY_DSN не задан — просто
+# не инициализируется, никаких сетевых вызовов.
+_sentry_dsn = os.getenv("SENTRY_DSN", "").strip()
+if _sentry_dsn:
+    import sentry_sdk
+    from sentry_sdk.integrations.fastapi import FastApiIntegration
+    from sentry_sdk.integrations.starlette import StarletteIntegration
+
+    sentry_sdk.init(
+        dsn=_sentry_dsn,
+        environment=os.getenv("SENTRY_ENV", "production"),
+        # 10% трасс хватит для observability без раздувания бюджета.
+        traces_sample_rate=float(os.getenv("SENTRY_TRACES_SAMPLE", "0.1")),
+        send_default_pii=False,
+        integrations=[
+            FastApiIntegration(),
+            StarletteIntegration(),
+        ],
+    )
 
 from .database import engine, Base
 from .utils.redis_client import ping_redis
 from .api import (
     users, messages, chats, ws, auth,
-    contacts, reactions, stickers, calls, invites, files, prekeys,
+    contacts, reactions, stickers, calls, invites, files, prekeys, search,
 )
 
 logging.basicConfig(
@@ -30,30 +50,26 @@ async def lifespan(app: FastAPI):
     # ── Startup ───────────────────────────────────────────────
     logger.info("Starting Nexus API...")
 
-    # Создаём таблицы (если не существуют)
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+    # Создаём таблицы только если включён legacy-режим (для dev-сред,
+    # когда не хочется руками применять Alembic). В проде запускайте
+    # `alembic upgrade head` отдельным шагом перед стартом приложения.
+    if os.getenv("LEGACY_AUTO_CREATE", "true").lower() in {"1", "true", "yes"}:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+        logger.info("Database tables ready (legacy create_all)")
+    else:
+        logger.info("Skipping create_all — ожидается alembic upgrade head")
 
-    # Добавляем недостающие колонки в уже существующих БД (idempotent)
-    migrations = [
-        "ALTER TABLE chats ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE",
-        "ALTER TABLE e2ee_prekeys ADD COLUMN IF NOT EXISTS signature TEXT",
-    ]
-    async with engine.begin() as conn:
-        for sql in migrations:
-            try:
-                await conn.execute(text(sql))
-            except Exception as e:
-                logger.warning(f"Migration skipped: {e}")
-
-    logger.info("Database tables ready")
+    # Inline ALTER TABLE удалены — теперь живут в alembic/versions/.
+    # См. alembic/versions/0002_runtime_alters.py.
 
     # Проверяем Redis
     redis_ok = await ping_redis()
     logger.info(f"Redis: {'OK' if redis_ok else 'UNAVAILABLE'}")
 
-    # Папка для загрузок
+    # Папки для загрузок
     os.makedirs("/uploads/avatars", exist_ok=True)
+    os.makedirs("/uploads/media", exist_ok=True)
 
     yield
 
@@ -97,6 +113,7 @@ app.include_router(calls.router)
 app.include_router(invites.router)
 app.include_router(files.router)
 app.include_router(prekeys.router)
+app.include_router(search.router)
 app.include_router(ws.router)     # ← WebSocket всегда последним
 
 

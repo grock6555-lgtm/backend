@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Ошибка {{ status }} · Nexus Admin{% endblock %}
+{% block content %}
+<div class="auth-shell">
+  <div class="auth-card">
+    <h1>Ошибка {{ status }}</h1>
+    <p class="muted">{{ detail }}</p>
+    <p class="mt-3"><a href="/">← На дашборд</a></p>
+  </div>
+</div>
+{% endblock %}

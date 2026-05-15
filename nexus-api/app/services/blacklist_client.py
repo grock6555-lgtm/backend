@@ -1,11 +1,18 @@
-import httpx
 import logging
+
+import httpx
+
 from ..config import settings
+from ..security.token_hashing import redis_cache_key
 from ..utils.redis_client import redis_client
 
 logger = logging.getLogger(__name__)
 
 BLACKLIST_TTL = 60  # кэш в Redis на 60 секунд
+
+
+def _cache_key(token: str) -> str:
+    return redis_cache_key("blacklist", token)
 
 
 async def is_token_blacklisted(token: str) -> bool:
@@ -16,7 +23,7 @@ async def is_token_blacklisted(token: str) -> bool:
     3. Результат кэшируется в Redis
     Если сервис недоступен — возвращает False (не блокируем пользователя).
     """
-    cache_key = f"blacklist:{token}"
+    cache_key = _cache_key(token)
 
     try:
         cached = await redis_client.get(cache_key)
@@ -27,9 +34,9 @@ async def is_token_blacklisted(token: str) -> bool:
 
     try:
         async with httpx.AsyncClient(timeout=2.0) as client:
-            resp = await client.post(
+            resp = await client.get(
                 f"{settings.BLACKLIST_SERVICE_URL}/check",
-                json={"token": token},
+                params={"token": token},
             )
             is_blacklisted = resp.status_code == 200 and resp.json().get("blacklisted", False)
 
@@ -48,7 +55,7 @@ async def is_token_blacklisted(token: str) -> bool:
 
 async def revoke_token(token: str):
     """Добавить токен в blacklist через сервис + сразу в Redis-кэш."""
-    cache_key = f"blacklist:{token}"
+    cache_key = _cache_key(token)
     try:
         await redis_client.set(cache_key, "1", ex=BLACKLIST_TTL)
     except Exception:

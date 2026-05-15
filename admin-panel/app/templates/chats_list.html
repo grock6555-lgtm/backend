@@ -1,0 +1,46 @@
+{% extends "base.html" %}
+{% block title %}Чаты · Nexus Admin{% endblock %}
+{% block content %}
+<h1>Чаты</h1>
+
+<form method="get" action="/chats" class="searchbar" data-debounce-submit>
+  <input type="search" name="q" value="{{ q }}" placeholder="название, описание...">
+  <button type="submit" class="btn">Найти</button>
+</form>
+
+<div class="tbl-wrap">
+  <table class="data">
+    <thead><tr>
+      <th>Тип</th>
+      <th>Название</th>
+      <th>Участников</th>
+      <th>Последнее сообщение</th>
+      <th></th>
+    </tr></thead>
+    <tbody>
+      {% for c in chats %}
+      <tr>
+        <td><span class="badge">{{ c.type }}</span></td>
+        <td>{{ c.title or '(без названия)' }}
+          {% if c.description %}<div class="muted" style="font-size:12px">{{ c.description | truncate_n(80) }}</div>{% endif %}
+        </td>
+        <td>{{ c.members_count or 0 }}</td>
+        <td class="muted">
+          <span class="nowrap">{{ c.last_message_at | rel }}</span>
+          {% if c.last_message_snippet %}— {{ c.last_message_snippet | truncate_n(80) }}{% endif %}
+        </td>
+        <td><a href="/chats/{{ c.id }}">Открыть →</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">Ничего не найдено</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="pager">
+  {% if page > 1 %}<a href="/chats?q={{ q }}&page={{ page - 1 }}">← Назад</a>{% endif %}
+  <span>Страница {{ page }}</span>
+  {% if has_next %}<a href="/chats?q={{ q }}&page={{ page + 1 }}">Вперёд →</a>{% endif %}
+</div>
+{% endblock %}

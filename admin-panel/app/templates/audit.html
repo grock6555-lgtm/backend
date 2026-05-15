@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block title %}Аудит · Nexus Admin{% endblock %}
+{% block content %}
+<h1>Аудит-лог</h1>
+<p class="muted mb-3">
+  Все действия админов: вход / выход / 2FA-настройка / бан / разбан /
+  удаление чатов и сообщений / отзыв сессий. Append-only, не правим
+  и не удаляем — это контракт перед командой.
+</p>
+
+<div class="tbl-wrap">
+  <table class="data">
+    <thead><tr>
+      <th>Когда</th><th>Кто</th><th>Действие</th><th>Цель</th><th>IP</th><th>Детали</th>
+    </tr></thead>
+    <tbody>
+      {% for r in rows %}
+      {% set admin = admins.get(r.admin_id) %}
+      <tr>
+        <td class="nowrap muted">{{ r.created_at | dt }}</td>
+        <td>{% if admin %}<strong>{{ admin.username }}</strong>{% else %}<span class="muted">{{ r.admin_id }}</span>{% endif %}</td>
+        <td>
+          {% set badge_kind = 'badge-info' %}
+          {% if 'ban' in r.action or 'delete' in r.action or 'wipe' in r.action %}{% set badge_kind = 'badge-danger' %}{% endif %}
+          {% if r.action in ('login','setup_2fa','unban_user') %}{% set badge_kind = 'badge-ok' %}{% endif %}
+          <span class="badge {{ badge_kind }}">{{ r.action }}</span>
+        </td>
+        <td>{% if r.target_type %}{{ r.target_type }}: <code>{{ r.target_id | truncate_n(20) }}</code>{% endif %}</td>
+        <td class="muted nowrap">{{ r.ip_address or '' }}</td>
+        <td class="muted">{% if r.extra %}<code>{{ r.extra }}</code>{% endif %}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="muted">Записей нет.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="pager">
+  {% if page > 1 %}<a href="/audit?page={{ page - 1 }}">← Назад</a>{% endif %}
+  <span>Страница {{ page }}</span>
+  {% if has_next %}<a href="/audit?page={{ page + 1 }}">Вперёд →</a>{% endif %}
+</div>
+{% endblock %}

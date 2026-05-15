@@ -1,4 +1,3 @@
-import bcrypt
 from uuid import UUID
 from datetime import datetime, timedelta, timezone
 from jose import JWTError, jwt
@@ -11,21 +10,9 @@ from .config import settings
 from .database import get_db
 from .models import User
 from .services.blacklist_client import is_token_blacklisted
+from .security.passwords import hash_password, verify_password
 
 security = HTTPBearer()
-
-
-# ─────────────────────────────────────────────────────────────────
-# 🔐 Хэширование паролей
-# ─────────────────────────────────────────────────────────────────
-
-def hash_password(password: str) -> str:
-    salt = bcrypt.gensalt(rounds=12)
-    return bcrypt.hashpw(password.encode("utf-8"), salt).decode("utf-8")
-
-
-def verify_password(plain: str, hashed: str) -> bool:
-    return bcrypt.checkpw(plain.encode("utf-8"), hashed.encode("utf-8"))
 
 
 # ─────────────────────────────────────────────────────────────────

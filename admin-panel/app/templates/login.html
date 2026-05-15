@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Войти · Nexus Admin{% endblock %}
+{% block content %}
+<div class="auth-shell">
+  <div class="auth-card auth-card-wide">
+    <div class="auth-brand">
+      <div class="auth-logo">NA</div>
+      <div>
+        <h1>Nexus Admin</h1>
+        <p class="subtitle">Безопасный вход в панель управления</p>
+      </div>
+    </div>
+
+    <div class="auth-steps" aria-label="Шаг входа">
+      <span class="active">Пароль</span>
+      <span>2FA</span>
+      <span>Панель</span>
+    </div>
+
+    {% if error %}<div class="error">{{ error }}</div>{% endif %}
+    <form method="post" action="/login" autocomplete="off" class="auth-form">
+      <label>
+        <span>Логин</span>
+        <input name="username" required maxlength="50" autocomplete="username" autofocus
+               placeholder="admin">
+      </label>
+      <label class="password-field">
+        <span>Пароль</span>
+        <input type="password" name="password" required minlength="6"
+               autocomplete="current-password" placeholder="Введите пароль">
+        <button type="button" class="field-action" data-password-toggle>Показать</button>
+      </label>
+      <button type="submit" class="btn btn-primary btn-block">Продолжить</button>
+    </form>
+
+    <div class="auth-note">
+      <span>5 неверных попыток блокируют аккаунт на 30 минут.</span>
+      <span>Все входы пишутся в аудит-лог.</span>
+    </div>
+  </div>
+</div>
+{% endblock %}

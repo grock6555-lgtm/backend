@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% block title %}Юзеры · Nexus Admin{% endblock %}
+{% block content %}
+<h1>Юзеры</h1>
+
+<form method="get" action="/users" class="searchbar" data-debounce-submit>
+  <input type="search" name="q" value="{{ q }}"
+         placeholder="email, @username, имя, bio, или UUID...">
+  <select name="sort">
+    <option value="created_at"   {% if sort == 'created_at'   %}selected{% endif %}>сорт: создан</option>
+    <option value="last_seen_at" {% if sort == 'last_seen_at' %}selected{% endif %}>сорт: онлайн</option>
+    <option value="username"     {% if sort == 'username'     %}selected{% endif %}>сорт: username</option>
+  </select>
+  <select name="direction">
+    <option value="desc" {% if direction == 'desc' %}selected{% endif %}>↓</option>
+    <option value="asc"  {% if direction == 'asc'  %}selected{% endif %}>↑</option>
+  </select>
+  <button type="submit" class="btn">Найти</button>
+</form>
+
+<div class="tbl-wrap">
+  <table class="data">
+    <thead>
+      <tr>
+        <th>Пользователь</th>
+        <th>Email</th>
+        <th>Регистрация</th>
+        <th>Last seen</th>
+        <th>Сообщений</th>
+        <th>Чатов</th>
+        <th>Статус</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for u in users %}
+      <tr class="{% if u.deleted_at %}row-banned{% endif %}">
+        <td>
+          <a href="/users/{{ u.id }}" class="user-cell" style="color:inherit">
+            <span class="avatar-wrap">
+              <span class="avatar avatar-32" style="background: {{ u.id | avatar_color }}">
+                {{ (u.display_name or u.username or u.email) | initials }}
+              </span>
+              {% if is_online(u) %}<span class="online-dot"></span>{% endif %}
+            </span>
+            <span class="names">
+              <span class="name">{{ u.display_name or '(без имени)' }}</span>
+              <span class="uname">{% if u.username %}@{{ u.username }}{% else %}—{% endif %}</span>
+            </span>
+          </a>
+        </td>
+        <td class="muted">{{ u.email or '—' }}</td>
+        <td class="nowrap muted">{{ u.created_at | dt }}</td>
+        <td class="nowrap muted">{{ u.last_seen_at | rel }}</td>
+        <td>{{ msg_counts.get(u.id, 0) }}</td>
+        <td>{{ chat_counts.get(u.id, 0) }}</td>
+        <td>
+          {% if u.deleted_at %}<span class="badge badge-danger">забанен</span>{% endif %}
+          {% if not u.deleted_at and is_online(u) %}<span class="badge badge-ok">онлайн</span>{% endif %}
+          {% if u.is_bot %}<span class="badge badge-info">бот</span>{% endif %}
+          {% if u.is_verified %}<span class="badge badge-info">verified</span>{% endif %}
+        </td>
+        <td><a href="/users/{{ u.id }}">Открыть →</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="8" class="muted">Ничего не найдено</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<div class="pager">
+  {% if page > 1 %}<a href="/users?q={{ q }}&page={{ page - 1 }}&sort={{ sort }}&direction={{ direction }}">← Назад</a>{% endif %}
+  <span>Страница {{ page }}</span>
+  {% if has_next %}<a href="/users?q={{ q }}&page={{ page + 1 }}&sort={{ sort }}&direction={{ direction }}">Вперёд →</a>{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}{{ chat.title or 'Чат' }} · Nexus Admin{% endblock %}
+{% block content %}
+
+<div class="profile-header">
+  <div class="avatar avatar-96" style="background: {{ chat.id | avatar_color }}">
+    {{ (chat.title or 'Чат') | initials }}
+  </div>
+  <div class="meta">
+    <div class="display-name">{{ chat.title or '(без названия)' }}</div>
+    <div class="badges">
+      <span class="badge badge-info">{{ chat.type }}</span>
+      <span class="badge">участников: {{ chat.members_count or 0 }}</span>
+      <span class="badge">создан: {{ chat.created_at | rel }}</span>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Метаданные</h2>
+  <dl class="info-grid">
+    <dt>ID</dt> <dd><code>{{ chat.id }}</code></dd>
+    <dt>Создан</dt> <dd>{{ chat.created_at | dt }}</dd>
+    <dt>Last message</dt> <dd>{{ chat.last_message_at | dt }}</dd>
+    {% if chat.description %}<dt>Описание</dt> <dd>{{ chat.description }}</dd>{% endif %}
+  </dl>
+</div>
+
+<div class="section">
+  <h2>Участники ({{ participants | length }})</h2>
+  <div class="tbl-wrap">
+    <table class="data compact">
+      <thead><tr><th>Юзер</th><th>Роль</th><th>Вступил</th></tr></thead>
+      <tbody>
+      {% for p in participants %}
+      <tr>
+        <td>
+          <a href="/users/{{ p.user.id }}" class="user-cell" style="color:inherit">
+            <span class="avatar avatar-32" style="background: {{ p.user.id | avatar_color }}">
+              {{ (p.user.display_name or p.user.username or '?') | initials }}
+            </span>
+            <span class="names">
+              <span class="name">{{ p.user.display_name or '(без имени)' }}</span>
+              <span class="uname">{% if p.user.username %}@{{ p.user.username }}{% endif %}</span>
+            </span>
+          </a>
+        </td>
+        <td><span class="badge">{{ p.role }}</span></td>
+        <td class="muted nowrap">{{ p.joined_at | rel }}</td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Последние 100 сообщений</h2>
+  {% if messages %}
+  <div class="msg-list">
+    {% for m in messages %}
+      {% set sender = senders.get(m.sender_id) %}
+      <div class="msg-row">
+        <div>
+          <div class="head">
+            {% if sender %}
+              <a href="/users/{{ sender.id }}" class="who">{{ sender.display_name or sender.username }}</a>
+            {% else %}<span class="who muted">[удалён]</span>{% endif %}
+            <span class="muted">{{ m.created_at | rel }}</span>
+            {% if m.is_edited %}<span class="muted">(ред.)</span>{% endif %}
+          </div>
+          <div class="body">
+            {% if m.text %}{{ m.text }}{% endif %}
+            {% if m.attachments %}<div class="muted">📎 {{ m.attachments | length }} вложение(ий)</div>{% endif %}
+          </div>
+        </div>
+        <form method="post" action="/chats/{{ chat.id }}/messages/{{ m.id }}/delete"
+              class="actions" style="margin:0"
+              data-confirm="Удалить это сообщение? Soft-delete: останется в БД, но скрыт от пользователей.">
+          <input type="hidden" name="csrf_token" value="{{ me.csrf }}">
+          <button type="submit" class="btn-link danger">Удалить</button>
+        </form>
+      </div>
+    {% endfor %}
+  </div>
+  {% else %}<p class="muted">Сообщений нет.</p>{% endif %}
+</div>
+
+<div class="section danger-zone">
+  <h2>Опасная зона</h2>
+  <form method="post" action="/chats/{{ chat.id }}/delete" class="action-form"
+        data-confirm="Удалить весь чат? Все сообщения станут недоступны участникам.">
+    <input type="hidden" name="csrf_token" value="{{ me.csrf }}">
+    <label><span>Причина:</span>
+      <input type="text" name="reason" maxlength="500"></label>
+    <button type="submit" class="btn btn-danger">Удалить чат</button>
+  </form>
+</div>
+
+<p class="muted mt-3"><a href="/chats">← К списку чатов</a></p>
+{% endblock %}

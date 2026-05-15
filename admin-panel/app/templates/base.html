@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>{% block title %}Nexus Admin{% endblock %}</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+
+{% if me %}
+<nav class="topbar">
+  <div class="brand">Nexus<span class="accent">·</span>Admin</div>
+  <div class="links">
+    {% set p = request.url.path %}
+    <a href="/"        class="{{ 'active' if p == '/' else '' }}">Дашборд</a>
+    <a href="/users"   class="{{ 'active' if p.startswith('/users') else '' }}">Юзеры</a>
+    <a href="/chats"   class="{{ 'active' if p.startswith('/chats') else '' }}">Чаты</a>
+    <a href="/audit"   class="{{ 'active' if p.startswith('/audit') else '' }}">Аудит</a>
+  </div>
+  <div class="right">
+    <button type="button" class="btn-icon" data-theme-toggle title="Сменить тему">🌓</button>
+    <form method="post" action="/logout" style="margin:0">
+      <button type="submit" class="btn btn-ghost">Выйти</button>
+    </form>
+  </div>
+</nav>
+{% endif %}
+
+<main class="container">
+  {% block content %}{% endblock %}
+</main>
+</body>
+</html>

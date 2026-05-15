@@ -1,10 +1,12 @@
+import asyncio
+
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, update
+from sqlalchemy import select, update, delete
 from datetime import datetime, timezone
 from ..database import get_db, AsyncSessionLocal
 from ..auth import get_current_user_ws
-from ..models import Message, Chat, ChatParticipant, User
+from ..models import Message, Chat, ChatParticipant, User, MessageReaction
 from ..services.kafka_logger import log_event
 from ..utils.redis_client import redis_client
 import uuid
@@ -15,16 +17,27 @@ logger = logging.getLogger(__name__)
 router = APIRouter(tags=["websocket"])
 
 # ─────────────────────────────────────────────────────────────────
-# 🗂️ Активные подключения: user_id -> WebSocket
-# ⚠️  Работает только при --workers 1 !
+# 🗂️ Активные локальные подключения: user_id -> WebSocket
+#
+# Этот dict — только для процесса, в котором висит конкретный WS.
+# Для горизонтального масштабирования fan-out идёт через Redis pubsub:
+# любой worker может вызвать `deliver_or_queue(uid, payload)`, оно
+# опубликуется в `ws:user:<uid>`, и тот воркер, который держит этот WS,
+# поймает событие и доставит локально.
 # ─────────────────────────────────────────────────────────────────
 active_connections: dict[str, WebSocket] = {}
 
 
+def _user_channel(user_id: str) -> str:
+    return f"ws:user:{user_id}"
+
+
 # ─────────────────────────────────────────────────────────────────
-# 📦 Доставка: онлайн → WS, оффлайн → Redis
+# 📦 Доставка: локальный WS → если нет, через Redis pubsub → если
+# никто не подписан → оффлайн-очередь.
 # ─────────────────────────────────────────────────────────────────
 async def deliver_or_queue(to_user_id: str, payload: dict) -> bool:
+    # Fast path: пользователь подключён к этому же воркеру.
     ws = active_connections.get(to_user_id)
     if ws:
         try:
@@ -35,12 +48,65 @@ async def deliver_or_queue(to_user_id: str, payload: dict) -> bool:
             logger.warning(f"⚠️ WS send failed for {to_user_id}: {e}")
             active_connections.pop(to_user_id, None)
 
-    # Оффлайн — кладём в Redis-очередь
+    # Slow path: пробуем достучаться до другого воркера через pubsub.
+    # PUBLISH возвращает число клиентов, которые получили сообщение.
+    serialized = json.dumps(payload, default=str)
+    try:
+        subscribers = await redis_client.publish(
+            _user_channel(to_user_id), serialized,
+        )
+    except Exception as e:
+        logger.warning(f"⚠️ pubsub publish failed for {to_user_id}: {e}")
+        subscribers = 0
+
+    if subscribers and subscribers > 0:
+        logger.debug(
+            f"✅ pubsub delivered to {to_user_id} via {subscribers} sub(s)"
+        )
+        return True
+
+    # Никто не онлайн нигде — кладём в оффлайн-очередь.
     key = f"offline_queue:{to_user_id}"
-    await redis_client.rpush(key, json.dumps(payload, default=str))
-    await redis_client.expire(key, 604800)
-    logger.debug(f"📦 Queued offline for {to_user_id}: {payload.get('event')}")
+    try:
+        await redis_client.rpush(key, serialized)
+        await redis_client.expire(key, 604800)
+        logger.debug(f"📦 Queued offline for {to_user_id}: {payload.get('event')}")
+    except Exception as e:
+        logger.warning(f"⚠️ offline queue failed for {to_user_id}: {e}")
     return False
+
+
+# ─────────────────────────────────────────────────────────────────
+# 🛰️ Pubsub-форвардер: подписан на `ws:user:<uid>` и просто шлёт всё
+# полученное в локальный WS. Запускается на время жизни WS-сессии.
+# ─────────────────────────────────────────────────────────────────
+async def _pubsub_forwarder(user_id: str, websocket: WebSocket) -> None:
+    pubsub = redis_client.pubsub()
+    try:
+        await pubsub.subscribe(_user_channel(user_id))
+        async for message in pubsub.listen():
+            if message["type"] != "message":
+                continue
+            try:
+                payload = json.loads(message["data"])
+                await websocket.send_json(payload)
+            except Exception as e:
+                logger.warning(
+                    f"⚠️ pubsub forward to {user_id} failed: {e}"
+                )
+                # При ошибке отправки — выходим, основной хендлер
+                # WebSocket поймёт что соединение мертво.
+                return
+    except asyncio.CancelledError:
+        pass
+    except Exception as e:
+        logger.warning(f"⚠️ pubsub_forwarder for {user_id}: {e}")
+    finally:
+        try:
+            await pubsub.unsubscribe(_user_channel(user_id))
+            await pubsub.close()
+        except Exception:
+            pass
 
 
 # ─────────────────────────────────────────────────────────────────
@@ -184,7 +250,11 @@ def _build_message_payload(
         "reply_to_message_id": str(msg.reply_to_message_id) if msg.reply_to_message_id else None,
         "created_at":          msg.created_at.isoformat(),
         "updated_at":          msg.updated_at.isoformat() if msg.updated_at else None,
+        "read_at":             msg.read_at.isoformat() if is_mine and msg.read_at else None,
         "is_edited":           msg.is_edited,
+        "is_pinned":           bool(getattr(msg, "is_pinned", False)),
+        "is_forwarded":        bool(getattr(msg, "forward_info", None)),
+        "forward":             getattr(msg, "forward_info", None),
         "is_mine":             is_mine,
         "ttl_seconds":         msg.ttl_seconds,
     }
@@ -222,6 +292,10 @@ async def websocket_endpoint(
     active_connections[user_id] = websocket
     await redis_client.set(f"user_online:{user_id}", "1", ex=86400)
     await log_event({"event": "ws_connected", "user_id": user_id})
+
+    # Запускаем pubsub-форвардер на время жизни этого WS — другие
+    # воркеры будут публиковать сюда сообщения для этого пользователя.
+    forwarder_task = asyncio.create_task(_pubsub_forwarder(user_id, websocket))
 
     # Сброс оффлайн-очереди
     await flush_offline_queue(user_id, websocket)
@@ -409,6 +483,7 @@ async def websocket_endpoint(
 
                 read_msg = await _get_message_by_id(message_id)
                 if read_msg:
+                    read_at = datetime.now(timezone.utc)
                     async with AsyncSessionLocal() as db_read:
                         await db_read.execute(
                             update(ChatParticipant)
@@ -418,9 +493,19 @@ async def websocket_endpoint(
                             )
                             .values(last_read_message_id=uuid.UUID(message_id))
                         )
+                        await db_read.execute(
+                            update(Message)
+                            .where(
+                                Message.chat_id == uuid.UUID(chat_id),
+                                Message.sender_id != uuid.UUID(user_id),
+                                Message.created_at <= read_msg.created_at,
+                                Message.read_at.is_(None),
+                            )
+                            .values(read_at=read_at)
+                        )
                         await db_read.commit()
 
-                    payload      = {"event": "read", "chat_id": chat_id, "user_id": user_id, "message_id": message_id}
+                    payload      = {"event": "read", "chat_id": chat_id, "user_id": user_id, "message_id": message_id, "read_at": read_at.isoformat()}
                     participants = await _get_chat_participants(chat_id, user_id)
                     for pid in participants:
                         ws = active_connections.get(pid)
@@ -429,6 +514,86 @@ async def websocket_endpoint(
                                 await ws.send_json(payload)
                             except Exception:
                                 active_connections.pop(pid, None)
+
+            # ──────────────────────────────────────────────────
+            # 😀 Реакции (toggle)
+            # ──────────────────────────────────────────────────
+            elif event == "reaction":
+                chat_id    = data.get("chat_id")
+                message_id = data.get("message_id")
+                emoji      = (data.get("emoji") or "").strip()
+                remove     = bool(data.get("remove"))
+                if not chat_id or not message_id or not emoji:
+                    continue
+                if not await _is_chat_participant(chat_id, user_id):
+                    await websocket.send_json({"event": "error", "detail": "Not a participant"})
+                    continue
+
+                try:
+                    msg_uuid  = uuid.UUID(message_id)
+                    user_uuid = uuid.UUID(user_id)
+                except ValueError:
+                    continue
+
+                async with AsyncSessionLocal() as db_r:
+                    # У пользователя в одном сообщении может быть только одна реакция —
+                    # удаляем старую и, если не remove, добавляем новую.
+                    await db_r.execute(
+                        delete(MessageReaction).where(
+                            MessageReaction.message_id == msg_uuid,
+                            MessageReaction.user_id    == user_uuid,
+                        )
+                    )
+                    if not remove:
+                        db_r.add(MessageReaction(
+                            message_id=msg_uuid,
+                            user_id=user_uuid,
+                            reaction=emoji,
+                        ))
+                    await db_r.commit()
+
+                    # Собираем актуальный список реакций для сообщения
+                    res = await db_r.execute(
+                        select(MessageReaction).where(
+                            MessageReaction.message_id == msg_uuid
+                        )
+                    )
+                    rows = res.scalars().all()
+
+                buckets: dict[str, list[str]] = {}
+                for r in rows:
+                    buckets.setdefault(r.reaction, []).append(str(r.user_id))
+                reactions_payload = [
+                    {
+                        "emoji":    e,
+                        "count":    len(uids),
+                        "user_ids": uids,
+                    }
+                    for e, uids in buckets.items()
+                ]
+
+                payload = {
+                    "event":      "reaction_update",
+                    "chat_id":    chat_id,
+                    "message_id": message_id,
+                    "reactions":  reactions_payload,
+                }
+                # Бродкастим всем участникам чата ВКЛЮЧАЯ автора реакции —
+                # чтобы у инициатора UI тоже синхронизировался с сервером.
+                async with AsyncSessionLocal() as db_p:
+                    res_p = await db_p.execute(
+                        select(ChatParticipant.user_id).where(
+                            ChatParticipant.chat_id == uuid.UUID(chat_id),
+                        )
+                    )
+                    all_participants = [str(row) for row in res_p.scalars().all()]
+                for pid in all_participants:
+                    ws_p = active_connections.get(pid)
+                    if ws_p:
+                        try:
+                            await ws_p.send_json(payload)
+                        except Exception:
+                            active_connections.pop(pid, None)
 
             # ──────────────────────────────────────────────────
             # 🟢 Online статус
@@ -461,6 +626,13 @@ async def websocket_endpoint(
         logger.error(f"❌ [WS] Error for user {user_id}: {e}", exc_info=True)
     finally:
         active_connections.pop(user_id, None)
+        # Гасим pubsub-форвардер этого WS — иначе он продолжит висеть
+        # на закрытом соединении и копить ошибки.
+        forwarder_task.cancel()
+        try:
+            await forwarder_task
+        except (asyncio.CancelledError, Exception):
+            pass
         try:
             now_iso = datetime.now(timezone.utc).isoformat()
             await redis_client.set(f"user_last_seen:{user_id}", now_iso, ex=2592000)

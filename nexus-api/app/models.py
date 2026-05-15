@@ -58,12 +58,18 @@ class Chat(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     type = Column(Enum("personal", "group", "channel", "secret", name="chat_type"), nullable=False)
     title = Column(String(100))
+    description = Column(Text, nullable=True)
     avatar_url = Column(Text)
     created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    read_at = Column(DateTime(timezone=True), nullable=True)
     deleted_at = Column(DateTime(timezone=True), nullable=True)
     is_archived = Column(Boolean, default=False, nullable=False)
+    # Канальный privacy: публичный канал виден в поиске, частный — только по invite/коду.
+    is_public = Column(Boolean, nullable=False, server_default="false", default=False)
+    # Если true — вступление по коду создаёт заявку, требующую одобрения админом.
+    requires_approval = Column(Boolean, nullable=False, server_default="false", default=False)
     last_message_id = Column(UUID(as_uuid=True))
     last_message_at = Column(DateTime(timezone=True))
     last_message_snippet = Column(Text)
@@ -71,6 +77,22 @@ class Chat(Base):
     __table_args__ = (
         Index("idx_chats_last_message_at", "last_message_at", postgresql_where=deleted_at.is_(None)),
         Index("idx_chats_created_by", "created_by"),
+        Index("idx_chats_public_search", "is_public", "type", postgresql_where=deleted_at.is_(None)),
+    )
+
+
+class ChatJoinRequest(Base):
+    """Заявка на вступление в канал, когда у канала включён requires_approval."""
+    __tablename__ = "chat_join_requests"
+    chat_id = Column(UUID(as_uuid=True), ForeignKey("chats.id", ondelete="CASCADE"), primary_key=True)
+    user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    invite_code = Column(String(32), nullable=True)
+    status = Column(String(16), nullable=False, server_default="pending")
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    decided_by = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    __table_args__ = (
+        Index("idx_join_requests_chat_status", "chat_id", "status"),
     )
 
 class ChatParticipant(Base):
@@ -80,7 +102,13 @@ class ChatParticipant(Base):
     role = Column(Enum("owner", "admin", "member", name="participant_role"), default="member")
     joined_at = Column(DateTime(timezone=True), server_default=func.now())
     last_read_message_id = Column(UUID(as_uuid=True))
+    unread_count = Column(Integer, server_default="0", nullable=False)
     notifications_enabled = Column(Boolean, default=True)
+    custom_title = Column(String(50), nullable=True)
+    permissions = Column(JSON, nullable=True)
+    # Soft-delete только для текущего пользователя — чат скрыт у него,
+    # но остаётся у других участников (Telegram-style "удалить у меня").
+    deleted_for_user_at = Column(DateTime(timezone=True), nullable=True)
     __table_args__ = (
         Index("idx_chat_participants_chat", "chat_id"),
         Index("idx_chat_participants_user_last_read", "user_id", "last_read_message_id"),
@@ -101,8 +129,11 @@ class Message(Base):
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     deleted_at = Column(DateTime(timezone=True), nullable=True)
+    read_at = Column(DateTime(timezone=True), nullable=True)
     ttl_seconds = Column(Integer)
     is_edited = Column(Boolean, default=False, nullable=False)
+    is_pinned = Column(Boolean, default=False, nullable=False, server_default="false")
+    forward_info = Column(JSON, nullable=True)
     # ✅ ARRAY из postgresql-диалекта — обязательно для .any()
     hidden_for = Column(ARRAY(Text), default=[], nullable=False, server_default="{}")
     __table_args__ = (
@@ -110,6 +141,33 @@ class Message(Base):
         Index("idx_messages_sender_id", "sender_id", "created_at"),
         Index("idx_messages_reply_to", "reply_to_message_id"),
         Index("idx_messages_deleted_at", "deleted_at", postgresql_where=deleted_at.is_(None)),
+    )
+
+# ==============================
+# 3.1. Заявки на личные сообщения
+# ==============================
+
+class MessageRequest(Base):
+    __tablename__ = "message_requests"
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    from_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    to_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    chat_id = Column(UUID(as_uuid=True), ForeignKey("chats.id", ondelete="SET NULL"), nullable=True)
+    first_message_text = Column(Text, nullable=True)
+    status = Column(String(16), nullable=False, server_default="pending", default="pending")
+    report_reason = Column(Text, nullable=True)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
+    decided_at = Column(DateTime(timezone=True), nullable=True)
+    __table_args__ = (
+        Index("idx_msg_requests_to_status", "to_user_id", "status"),
+        Index("idx_msg_requests_from_status", "from_user_id", "status"),
+        Index(
+            "uq_msg_requests_pending_pair",
+            from_user_id,
+            to_user_id,
+            unique=True,
+            postgresql_where=(status == "pending"),
+        ),
     )
 
 # ==============================
@@ -190,6 +248,7 @@ class ChatInvite(Base):
     max_uses = Column(Integer, default=1)
     uses = Column(Integer, default=0)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+    revoked_at = Column(DateTime(timezone=True), nullable=True)
     __table_args__ = (
         Index("idx_invites_token", "token"),
         Index("idx_invites_chat", "chat_id"),

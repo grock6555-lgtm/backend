@@ -1,9 +1,8 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from jose import jwt
 from uuid import UUID
-import random
 import os
 import asyncio
 import smtplib
@@ -11,7 +10,7 @@ from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 from datetime import timedelta
 from typing import Optional
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
 from ..database import get_db
 from ..models import User
@@ -19,6 +18,13 @@ from ..config import settings
 from ..utils.redis_client import redis_client
 from ..services.kafka_logger import log_event
 from ..auth import create_access_token, create_refresh_token
+from ..security.verification_codes import (
+    generate_numeric_code,
+    hash_verification_code,
+    verify_verification_code,
+)
+from ..security.token_hashing import secure_digest
+from ..utils.rate_limit import check_rate_limit, client_ip as get_client_ip
 
 router = APIRouter(tags=["authentication"])
 
@@ -33,19 +39,67 @@ class CodeVerifyRequest(BaseModel):
 
 class SetProfileRequest(BaseModel):
     temp_token: str
-    username: str
-    display_name: str
+    username: str = Field(
+        ..., min_length=4, max_length=20, pattern=r'^[a-zA-Z0-9_]+$'
+    )
+    display_name: str = Field(..., min_length=1, max_length=100)
     avatar_url: Optional[str] = None
 
 # ========== Redis ==========
 async def store_code(email: str, code: str):
-    await redis_client.setex(f"reg_code:{email}", 300, code)
+    await redis_client.setex(
+        f"reg_code:{email}",
+        settings.VERIFICATION_CODE_TTL_SECONDS,
+        hash_verification_code(email, code),
+    )
 
-async def get_code(email: str) -> str | None:
+async def get_code_hash(email: str) -> str | None:
     return await redis_client.get(f"reg_code:{email}")
+
+async def verify_stored_code(email: str, code: str) -> bool:
+    stored_hash = await get_code_hash(email)
+    return verify_verification_code(email, code, stored_hash)
 
 async def delete_code(email: str):
     await redis_client.delete(f"reg_code:{email}")
+
+def _rate_key(scope: str, value: str) -> str:
+    digest = secure_digest(value, namespace=f"auth:{scope}")[:32]
+    return f"auth:{scope}:{digest}"
+
+async def _limit_send_code(email: str, request: Request) -> None:
+    ip = get_client_ip(
+        request.headers,
+        request.client.host if request.client else "0.0.0.0",
+    )
+    window = settings.AUTH_CODE_SEND_WINDOW_SECONDS
+    await check_rate_limit(
+        _rate_key("send-email", email),
+        limit=settings.AUTH_CODE_SEND_EMAIL_LIMIT,
+        window=window,
+    )
+    await check_rate_limit(
+        _rate_key("send-ip", ip),
+        limit=settings.AUTH_CODE_SEND_IP_LIMIT,
+        window=window,
+    )
+
+async def _limit_verify_code(email: str, request: Request) -> None:
+    ip = get_client_ip(
+        request.headers,
+        request.client.host if request.client else "0.0.0.0",
+    )
+    window = settings.AUTH_CODE_VERIFY_WINDOW_SECONDS
+    await check_rate_limit(
+        _rate_key("verify-email", email),
+        limit=settings.AUTH_CODE_VERIFY_EMAIL_LIMIT,
+        window=window,
+    )
+    await check_rate_limit(
+        _rate_key("verify-ip", ip),
+        limit=settings.AUTH_CODE_VERIFY_IP_LIMIT,
+        window=window,
+    )
 
 # ========== Email (стандартный smtplib через asyncio) ==========
 def _send_email_sync(to_email: str, code: str):
@@ -88,9 +142,11 @@ async def send_email(email: str, code: str):
 @router.post("/send-code")
 async def send_verification_code(
     req: SendCodeRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     email = req.email.lower().strip()
+    await _limit_send_code(email, request)
 
     result = await db.execute(select(User).where(User.email == email))
     existing_user = result.scalar_one_or_none()
@@ -106,23 +162,24 @@ async def send_verification_code(
         if existing_user and existing_user.username is not None:
             raise HTTPException(status_code=409, detail="Email уже зарегистрирован")
 
-    code = str(random.randint(100000, 999999))
+    code = generate_numeric_code()
     await store_code(email, code)
     await send_email(email, code)
     await log_event({"event": "code_sent", "email": email, "is_login": req.is_login})
 
-    return {"status": "code_sent", "ttl": 300}
+    return {"status": "code_sent", "ttl": settings.VERIFICATION_CODE_TTL_SECONDS}
 
 
 @router.post("/verify-code")
 async def verify_code(
     req: CodeVerifyRequest,
+    request: Request,
     db: AsyncSession = Depends(get_db),
 ):
     email  = req.email.lower().strip()
-    stored = await get_code(email)
+    await _limit_verify_code(email, request)
 
-    if not stored or stored != req.code.strip():
+    if not await verify_stored_code(email, req.code):
         raise HTTPException(status_code=400, detail="Неверный или истекший код")
 
     await delete_code(email)

@@ -1,14 +1,17 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
+from sqlalchemy import select, func as sql_func, case
 from uuid import UUID
 from io import BytesIO
 from fastapi.responses import StreamingResponse
 import segno
 
+from pydantic import BaseModel, Field
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+
 from ..database import get_db
-from ..models import User
+from ..models import User, UserSession
 from ..schemas import UserResponse, TOTPGenerateResponse, TOTPEnableRequest, UserUpdate
 from ..auth import get_current_user, security
 from ..services.totp_client import generate_totp_secret, verify_totp_code
@@ -16,6 +19,62 @@ from ..services.blacklist_client import revoke_token
 from ..utils.redis_client import redis_client
 
 router = APIRouter(prefix="/users", tags=["users"])
+
+
+# ─────────────────────────────────────────────────────────────────
+# 🔔 Push-токен (FCM/APNs)
+#
+# Клиент после логина регистрирует push-токен; push-notifier его
+# читает из user_sessions при отправке нотификации. Один пользователь —
+# несколько устройств: храним по (user_id, device_name).
+# ─────────────────────────────────────────────────────────────────
+class PushTokenRequest(BaseModel):
+    token:        str    = Field(..., min_length=10, max_length=512)
+    device_name:  str    = Field(..., min_length=1, max_length=100)
+    device_type:  str    = Field("mobile", max_length=20)
+
+
+@router.post("/me/push-token")
+async def register_push_token(
+    body: PushTokenRequest,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    # UPSERT по (user_id, device_name) — новый токен после переустановки/нового
+    # билда вытесняет старый, чтобы не слать пуши на мёртвую инсталляцию.
+    stmt = pg_insert(UserSession).values(
+        user_id=current_user.id,
+        device_name=body.device_name,
+        device_type=body.device_type,
+        push_token=body.token,
+    ).on_conflict_do_update(
+        constraint="uq_user_device",
+        set_={
+            "push_token":     body.token,
+            "device_type":    body.device_type,
+            "revoked_at":     None,
+            "last_active_at": sql_func.now(),
+        },
+    )
+    await db.execute(stmt)
+    await db.commit()
+    return {"status": "ok"}
+
+
+@router.delete("/me/push-token")
+async def unregister_push_token(
+    device_name: str,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    await db.execute(
+        UserSession.__table__.update()
+        .where(UserSession.user_id == current_user.id)
+        .where(UserSession.device_name == device_name)
+        .values(revoked_at=sql_func.now())
+    )
+    await db.commit()
+    return {"status": "ok"}
 
 
 # ✅ /me и /me/qr ОБЯЗАТЕЛЬНО выше /{user_id}/...
@@ -85,10 +144,15 @@ async def find_user(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
-    search_term = identifier.lstrip('@')
+    # Приводим к нижнему регистру и убираем пробелы / @ — чтобы поиск
+    # был case-insensitive и устойчив к разному вводу.
+    search_term = identifier.strip().lstrip('@').lower()
+    if not search_term:
+        raise HTTPException(status_code=400, detail="Empty identifier")
     result = await db.execute(
         select(User).where(
-            (User.username == search_term) | (User.email == search_term),
+            (sql_func.lower(User.username) == search_term)
+            | (sql_func.lower(User.email) == search_term),
             User.deleted_at.is_(None),
             User.id != current_user.id,
         )
@@ -105,6 +169,60 @@ async def find_user(
         "bio": user.bio,
         "status": user.status,
     }
+
+
+@router.get("/search")
+async def search_users(
+    q: str = Query(..., min_length=2, max_length=32),
+    limit: int = Query(20, ge=1, le=50),
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    search_term = q.strip().lstrip('@').lower()
+    if len(search_term) < 2:
+        return []
+
+    username_lc = sql_func.lower(sql_func.coalesce(User.username, ""))
+    display_name_lc = sql_func.lower(sql_func.coalesce(User.display_name, ""))
+    email_lc = sql_func.lower(sql_func.coalesce(User.email, ""))
+    result = await db.execute(
+        select(User)
+        .where(
+            (
+                username_lc.like(f"%{search_term}%")
+                | display_name_lc.like(f"%{search_term}%")
+                | email_lc.like(f"%{search_term}%")
+            ),
+            User.deleted_at.is_(None),
+            User.id != current_user.id,
+        )
+        .order_by(
+            case(
+                (username_lc == search_term, 0),
+                (display_name_lc == search_term, 1),
+                (username_lc.like(f"{search_term}%"), 2),
+                (display_name_lc.like(f"{search_term}%"), 3),
+                else_=4,
+            ),
+            sql_func.length(sql_func.coalesce(User.username, User.display_name, "")),
+            username_lc,
+            display_name_lc,
+        )
+        .limit(limit)
+    )
+    users = result.scalars().all()
+    return [
+        {
+            "id": str(user.id),
+            "username": user.username,
+            "display_name": user.display_name,
+            "email": user.email,
+            "avatar_url": user.avatar_url,
+            "bio": user.bio,
+            "status": user.status,
+        }
+        for user in users
+    ]
 
 
 @router.post("/logout")

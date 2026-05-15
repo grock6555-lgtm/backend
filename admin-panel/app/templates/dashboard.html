@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Дашборд · Nexus Admin{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Дашборд</h1>
+    <p class="muted">Состояние Nexus, последние пользователи, чаты и админские действия.</p>
+  </div>
+  <div class="quick-actions">
+    <a class="btn btn-primary" href="/users">Юзеры</a>
+    <a class="btn" href="/chats">Чаты</a>
+    <a class="btn" href="/audit">Аудит</a>
+  </div>
+</div>
+
+<div class="cards">
+  <div class="card">
+    <div class="card-label">Всего юзеров</div>
+    <div class="card-value">{{ total_users }}</div>
+    <div class="card-sub">+{{ new_users_24h }} за 24ч</div>
+  </div>
+  <div class="card">
+    <div class="card-label">Активные</div>
+    <div class="card-value ok">{{ active_users }}</div>
+    <div class="card-sub">{{ online_users }} онлайн сейчас</div>
+  </div>
+  <div class="card">
+    <div class="card-label">Заблокированные</div>
+    <div class="card-value danger">{{ banned_users }}</div>
+    <div class="card-sub">soft-delete профилей</div>
+  </div>
+  <div class="card">
+    <div class="card-label">Чатов</div>
+    <div class="card-value">{{ total_chats }}</div>
+    <div class="card-sub">активные, не удалённые</div>
+  </div>
+  <div class="card">
+    <div class="card-label">Сообщений</div>
+    <div class="card-value">{{ total_msgs }}</div>
+    <div class="card-sub">+{{ messages_24h }} за 24ч</div>
+  </div>
+  <div class="card">
+    <div class="card-label">Админы</div>
+    <div class="card-value">{{ active_admins }}</div>
+    <div class="card-sub">активные аккаунты панели</div>
+  </div>
+</div>
+
+<div class="dashboard-grid mt-4">
+  <section class="section">
+    <div class="section-head">
+      <h2>Новые пользователи</h2>
+      <a href="/users">Все &rarr;</a>
+    </div>
+    <div class="activity-list">
+      {% for u in recent_users %}
+      <a class="activity-item" href="/users/{{ u.id }}">
+        <span class="avatar avatar-32" style="background: {{ u.id | avatar_color }}">
+          {{ (u.display_name or u.username or u.email) | initials }}
+        </span>
+        <span class="activity-main">
+          <strong>{{ u.display_name or u.username or u.email or '(без имени)' }}</strong>
+          <span class="muted">{% if u.username %}@{{ u.username }} · {% endif %}{{ u.created_at | rel }}</span>
+        </span>
+        {% if u.deleted_at %}<span class="badge badge-danger">бан</span>{% endif %}
+      </a>
+      {% else %}
+      <p class="muted">Пользователей пока нет.</p>
+      {% endfor %}
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section-head">
+      <h2>Активные чаты</h2>
+      <a href="/chats">Все &rarr;</a>
+    </div>
+    <div class="activity-list">
+      {% for c in recent_chats %}
+      <a class="activity-item" href="/chats/{{ c.id }}">
+        <span class="avatar avatar-32" style="background: {{ c.id | avatar_color }}">
+          {{ (c.title or 'Чат') | initials }}
+        </span>
+        <span class="activity-main">
+          <strong>{{ c.title or '(без названия)' }}</strong>
+          <span class="muted">{{ c.type }} · {{ c.members_count or 0 }} участников · {{ c.last_message_at | rel }}</span>
+        </span>
+      </a>
+      {% else %}
+      <p class="muted">Активных чатов пока нет.</p>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+<section class="section mt-4">
+  <div class="section-head">
+    <h2>Последние действия админов</h2>
+    <a href="/audit">Открыть аудит &rarr;</a>
+  </div>
+  <div class="tbl-wrap">
+    <table class="data">
+      <thead><tr><th>Когда</th><th>Кто</th><th>Действие</th><th>Цель</th><th>IP</th></tr></thead>
+      <tbody>
+      {% for r in recent_audit %}
+        {% set admin = admins.get(r.admin_id) %}
+        <tr>
+          <td class="nowrap muted">{{ r.created_at | rel }}</td>
+          <td>{% if admin %}<strong>{{ admin.username }}</strong>{% else %}<span class="muted">{{ r.admin_id }}</span>{% endif %}</td>
+          <td><span class="badge {% if 'ban' in r.action or 'delete' in r.action or 'wipe' in r.action %}badge-danger{% else %}badge-info{% endif %}">{{ r.action }}</span></td>
+          <td>{% if r.target_type %}{{ r.target_type }}: <code>{{ r.target_id | truncate_n(18) }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td class="nowrap muted">{{ r.ip_address or '—' }}</td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="muted">В аудит-логе пока нет записей.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}

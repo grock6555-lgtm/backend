@@ -15,6 +15,16 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 15
     JWT_REFRESH_EXPIRE_DAYS: int = 7
+    PASSWORD_BCRYPT_ROUNDS: int = 13
+    PASSWORD_HASH_PEPPER: str = ""
+    SECURITY_HASH_PEPPER: str = ""
+    VERIFICATION_CODE_TTL_SECONDS: int = 300
+    AUTH_CODE_SEND_EMAIL_LIMIT: int = 3
+    AUTH_CODE_SEND_IP_LIMIT: int = 20
+    AUTH_CODE_SEND_WINDOW_SECONDS: int = 300
+    AUTH_CODE_VERIFY_EMAIL_LIMIT: int = 6
+    AUTH_CODE_VERIFY_IP_LIMIT: int = 40
+    AUTH_CODE_VERIFY_WINDOW_SECONDS: int = 300
 
     TOTP_SERVICE_URL: str = "http://totp-service:8001"
     BLACKLIST_SERVICE_URL: str = "http://blacklist-service:8002"

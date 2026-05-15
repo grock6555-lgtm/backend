@@ -20,7 +20,7 @@ class UserResponse(BaseModel):
 
 class UserUpdate(BaseModel):
     display_name: Optional[str] = Field(None, max_length=100)
-    username: Optional[str] = Field(None, min_length=3, max_length=32, pattern=r'^[a-zA-Z0-9_]+$')
+    username: Optional[str] = Field(None, min_length=4, max_length=20, pattern=r'^[a-zA-Z0-9_]+$')
     bio: Optional[str] = Field(None, max_length=500)
     avatar_url: Optional[str] = None
     status: Optional[str] = Field(None, max_length=50)
@@ -38,7 +38,10 @@ class TOTPGenerateResponse(BaseModel):
 class ChatCreate(BaseModel):
     type: str
     title: Optional[str] = None
-    participant_ids: List[UUID]
+    description: Optional[str] = None
+    participant_ids: List[UUID] = []
+    is_public: bool = False
+    requires_approval: bool = False
 
 class ChatResponse(BaseModel):
     id: UUID
@@ -85,6 +88,9 @@ class MessageResponse(BaseModel):
     created_at: str
     updated_at: Optional[str] = None
     is_edited: bool = False
+    is_pinned: bool = False
+    is_forwarded: bool = False
+    forward: Optional[Dict[str, Any]] = None
     ttl_seconds: Optional[int] = None
 
     class Config:
@@ -115,11 +121,15 @@ class PrekeyResponse(BaseModel):
 class ContactSyncRequest(BaseModel):
     user_ids: List[UUID]
 
+class ContactAddRequest(BaseModel):
+    user_id: UUID
+
 class ContactSyncResponse(BaseModel):
     id: UUID
     email: Optional[str] = None
     display_name: Optional[str] = None
     username: Optional[str] = None
+    avatar_url: Optional[str] = None
 
 # ========== Invite ==========
 class InviteCreateResponse(BaseModel):

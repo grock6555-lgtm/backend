@@ -1,0 +1,175 @@
+{% extends "base.html" %}
+{% block title %}{{ user.display_name or user.username or 'Юзер' }} · Nexus Admin{% endblock %}
+{% block content %}
+
+<div class="profile-header">
+  <div class="avatar-wrap">
+    <div class="avatar avatar-96" style="background: {{ user.id | avatar_color }}">
+      {{ (user.display_name or user.username or user.email) | initials }}
+    </div>
+    {% if is_online(user) %}<span class="online-dot" style="width:18px;height:18px"></span>{% endif %}
+  </div>
+  <div class="meta">
+    <div class="display-name">{{ user.display_name or '(без имени)' }}</div>
+    <div class="uname">{% if user.username %}@{{ user.username }}{% else %}<span class="muted">—</span>{% endif %}</div>
+    <div class="badges">
+      {% if user.deleted_at %}
+        <span class="badge badge-danger">Забанен · {{ user.deleted_at | dt }}</span>
+      {% else %}
+        <span class="badge badge-ok">Активен</span>
+      {% endif %}
+      {% if is_online(user) %}<span class="badge badge-ok">Онлайн</span>{% endif %}
+      {% if user.is_bot %}<span class="badge badge-info">Бот</span>{% endif %}
+      {% if user.is_verified %}<span class="badge badge-info">Verified</span>{% endif %}
+      {% if user.locale %}<span class="badge">locale: {{ user.locale }}</span>{% endif %}
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Контактные данные</h2>
+  <dl class="info-grid">
+    <dt>ID</dt>          <dd><code>{{ user.id }}</code></dd>
+    <dt>Email</dt>       <dd>{{ user.email or '—' }}</dd>
+    <dt>Регистрация</dt> <dd>{{ user.created_at | dt }} <span class="muted">({{ user.created_at | rel }})</span></dd>
+    <dt>Last seen</dt>   <dd>{{ user.last_seen_at | dt }} <span class="muted">({{ user.last_seen_at | rel }})</span></dd>
+    {% if user.bio    %}<dt>Био</dt>    <dd>{{ user.bio }}</dd>{% endif %}
+    {% if user.status %}<dt>Статус</dt> <dd>{{ user.status }}</dd>{% endif %}
+  </dl>
+</div>
+
+<div class="section">
+  <h2>Активность</h2>
+  <div class="cards" style="margin: 0">
+    <div class="card">
+      <div class="card-label">Сообщений отправлено</div>
+      <div class="card-value">{{ total_messages }}</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Чатов</div>
+      <div class="card-value">{{ total_chats }}</div>
+    </div>
+    <div class="card">
+      <div class="card-label">Последнее сообщение</div>
+      <div class="card-value" style="font-size:18px">{{ last_msg_at | rel }}</div>
+    </div>
+  </div>
+</div>
+
+<div class="section">
+  <h2>Сессии и устройства ({{ sessions | length }})</h2>
+  {% if sessions %}
+  <div class="tbl-wrap">
+    <table class="data">
+      <thead><tr>
+        <th>Устройство</th><th>Тип</th><th>IP</th><th>Last active</th>
+        <th>Push</th><th>Статус</th><th></th>
+      </tr></thead>
+      <tbody>
+      {% for s in sessions %}
+      <tr>
+        <td>{{ s.device_name or '—' }}</td>
+        <td><span class="badge">{{ s.device_type or '—' }}</span></td>
+        <td class="muted nowrap">{{ s.ip_address or '—' }}</td>
+        <td class="muted nowrap">{{ s.last_active_at | rel }}</td>
+        <td>{% if s.push_token %}<span class="badge badge-ok">есть</span>{% else %}<span class="muted">нет</span>{% endif %}</td>
+        <td>{% if s.revoked_at %}<span class="badge badge-danger">revoked</span>{% else %}<span class="badge badge-ok">active</span>{% endif %}</td>
+        <td>
+          {% if not s.revoked_at %}
+          <form method="post" action="/users/{{ user.id }}/sessions/{{ s.id }}/revoke"
+                style="margin:0" data-confirm="Отозвать сессию? Push-токен останется в БД, но revoked_at будет проставлен.">
+            <input type="hidden" name="csrf_token" value="{{ me.csrf }}">
+            <button type="submit" class="btn-link danger">Отозвать</button>
+          </form>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="muted">Сессий нет.</p>{% endif %}
+</div>
+
+<div class="section">
+  <h2>Чаты ({{ chats | length }})</h2>
+  {% if chats %}
+  <div class="tbl-wrap">
+    <table class="data compact">
+      <thead><tr><th>Тип</th><th>Чат</th><th>Роль</th><th>Вступил</th><th></th></tr></thead>
+      <tbody>
+      {% for c in chats %}
+      <tr>
+        <td><span class="badge">{{ c.chat.type }}</span></td>
+        <td>{{ c.chat.title or '(без названия)' }}</td>
+        <td>{{ c.role }}</td>
+        <td class="muted nowrap">{{ c.joined_at | rel }}</td>
+        <td><a href="/chats/{{ c.chat.id }}">Открыть →</a></td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}<p class="muted">Юзер не состоит ни в одном чате.</p>{% endif %}
+</div>
+
+<div class="section">
+  <h2>Последние сообщения ({{ recent_msgs | length }})</h2>
+  {% if recent_msgs %}
+  <div class="msg-list">
+    {% for m in recent_msgs %}
+      {% set ct = chat_titles.get(m.chat_id) %}
+      <div class="msg-row">
+        <div>
+          <div class="head">
+            <span class="muted">{{ m.created_at | rel }}</span>
+            <span class="muted">·</span>
+            {% if ct %}
+              <a href="/chats/{{ m.chat_id }}">{{ ct.title or '(без названия)' }}</a>
+              <span class="badge">{{ ct.type }}</span>
+            {% else %}
+              <span class="muted">[чат удалён]</span>
+            {% endif %}
+            {% if m.is_edited %}<span class="muted">(ред.)</span>{% endif %}
+          </div>
+          <div class="body">
+            {% if m.text %}{{ m.text | truncate_n(400) }}{% endif %}
+            {% if m.attachments %}<div class="muted">📎 {{ m.attachments | length }} вложение(ий)</div>{% endif %}
+          </div>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+  {% else %}<p class="muted">Юзер не отправлял сообщений.</p>{% endif %}
+</div>
+
+<div class="section danger-zone">
+  <h2>Опасная зона</h2>
+  <div class="flex-row" style="gap: var(--space-5); align-items: flex-start; flex-wrap: wrap">
+    {% if user.deleted_at %}
+      <form method="post" action="/users/{{ user.id }}/unban" style="margin:0">
+        <input type="hidden" name="csrf_token" value="{{ me.csrf }}">
+        <button type="submit" class="btn btn-primary">Разбанить</button>
+      </form>
+    {% else %}
+      <form method="post" action="/users/{{ user.id }}/ban" class="action-form"
+            data-confirm="Забанить юзера? Он потеряет доступ.">
+        <input type="hidden" name="csrf_token" value="{{ me.csrf }}">
+        <label><span>Причина (попадёт в аудит):</span>
+          <input type="text" name="reason" maxlength="500"></label>
+        <button type="submit" class="btn btn-danger">Забанить</button>
+      </form>
+    {% endif %}
+
+    <form method="post" action="/users/{{ user.id }}/wipe-messages" class="action-form"
+          data-confirm="Soft-delete ВСЕХ сообщений юзера? Действие пишется в аудит, но восстановить можно только из бэкапа.">
+      <input type="hidden" name="csrf_token" value="{{ me.csrf }}">
+      <label><span>Причина:</span>
+        <input type="text" name="reason" maxlength="500"></label>
+      <button type="submit" class="btn btn-danger">Удалить все сообщения</button>
+    </form>
+  </div>
+</div>
+
+<p class="muted mt-3"><a href="/users">← К списку юзеров</a></p>
+{% endblock %}
